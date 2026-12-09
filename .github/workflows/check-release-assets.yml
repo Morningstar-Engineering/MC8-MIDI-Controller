@@ -1,0 +1,68 @@
+name: Check release asset names
+
+# Runs when a release is published or edited (including when a file is added
+# on GitHub). Assets whose names are not for the MC8 are deleted.
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: check-release-assets-${{ github.event.release.id || github.event.inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  check-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete assets that are not MC8 files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          # Current and older MC8 uploads:
+          #   2025-08-29_MC8_Firmware_v_3_13_6_250829511.hex
+          #   2020-05-24.MC8.v3_6_1.hex
+          #   2019-12-13.MC8_v3_4_1.hex
+          # MC8 PRO firmware is rejected. MC6 and MC4 files do not match.
+          allow='MC8'
+          reject='MC8[-_[:space:]]?PRO'
+
+          mapfile -t names < <(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')
+
+          deleted=0
+          for name in "${names[@]}"; do
+            if [[ -z "$name" ]]; then
+              continue
+            fi
+            if [[ -n "$reject" && "$name" =~ $reject ]]; then
+              echo "Deleting mismatched asset: $name"
+              gh release delete-asset "$TAG" "$name" --repo "$REPO" --yes
+              deleted=$((deleted + 1))
+              continue
+            fi
+            if [[ "$name" =~ $allow ]]; then
+              echo "OK: $name"
+              continue
+            fi
+            echo "Deleting mismatched asset: $name"
+            gh release delete-asset "$TAG" "$name" --repo "$REPO" --yes
+            deleted=$((deleted + 1))
+          done
+
+          if (( deleted > 0 )); then
+            echo "Deleted $deleted asset(s) that are not MC8 files."
+            exit 1
+          fi
+
+          echo "All release assets match MC8."
